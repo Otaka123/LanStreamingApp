@@ -1,0 +1,5 @@
+<Solution>
+  <Project Path="LanScreenStreaming.App/LanScreenStreaming.App.csproj" />
+  <Project Path="LanScreenStreaming.Core/LanScreenStreaming.Core.csproj" />
+  <Project Path="LanScreenStreaming.Tests/LanScreenStreaming.Tests.csproj" />
+</Solution>

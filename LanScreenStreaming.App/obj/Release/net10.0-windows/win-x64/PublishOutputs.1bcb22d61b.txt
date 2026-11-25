@@ -1,0 +1,3 @@
+D:\VMax\publish\LanScreenStreaming.App.pdb
+D:\VMax\publish\LanScreenStreaming.Core.pdb
+D:\VMax\publish\LanScreenStreaming.App.exe

@@ -1,0 +1,13 @@
+D:\VMax\LanScreenStreaming.Core\bin\Release\net10.0\LanScreenStreaming.Core.deps.json
+D:\VMax\LanScreenStreaming.Core\bin\Release\net10.0\LanScreenStreaming.Core.dll
+D:\VMax\LanScreenStreaming.Core\obj\Release\net10.0\LanScreenStreaming.Core.csproj.AssemblyReference.cache
+D:\VMax\LanScreenStreaming.Core\obj\Release\net10.0\LanScreenStreaming.Core.GeneratedMSBuildEditorConfig.editorconfig
+D:\VMax\LanScreenStreaming.Core\obj\Release\net10.0\LanScreenStreaming.Core.AssemblyInfoInputs.cache
+D:\VMax\LanScreenStreaming.Core\obj\Release\net10.0\LanScreenStreaming.Core.AssemblyInfo.cs
+D:\VMax\LanScreenStreaming.Core\obj\Release\net10.0\LanScreenStreaming.Core.csproj.CoreCompileInputs.cache
+D:\VMax\LanScreenStreaming.Core\obj\Release\net10.0\LanScreenStreaming.Core.dll
+D:\VMax\LanScreenStreaming.Core\obj\Release\net10.0\refint\LanScreenStreaming.Core.dll
+D:\VMax\LanScreenStreaming.Core\obj\Release\net10.0\ref\LanScreenStreaming.Core.dll
+d:\VMax\LanScreenStreaming.Core\bin\Release\net10.0\LanScreenStreaming.Core.pdb
+d:\VMax\LanScreenStreaming.Core\obj\Release\net10.0\LanScreenStreaming.Core.pdb
+d:\VMax\LanScreenStreaming.Core\obj\Release\net10.0\LanScreenStreaming.Core.sourcelink.json

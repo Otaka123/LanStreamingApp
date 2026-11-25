@@ -1,0 +1,8 @@
+﻿  Determining projects to restore...
+  All projects are up-to-date for restore.
+  LanScreenStreaming.Core -> D:\VMax\LanScreenStreaming.Core\bin\Release\net10.0\LanScreenStreaming.Core.dll
+  LanScreenStreaming.Tests -> D:\VMax\LanScreenStreaming.Tests\bin\Release\net10.0\LanScreenStreaming.Tests.dll
+Test run for D:\VMax\LanScreenStreaming.Tests\bin\Release\net10.0\LanScreenStreaming.Tests.dll (.NETCoreApp,Version=v10.0)
+A total of 1 test files matched the specified pattern.
+
+Passed!  - Failed:     0, Passed:    53, Skipped:     0, Total:    53, Duration: 8 s - LanScreenStreaming.Tests.dll (net10.0)
