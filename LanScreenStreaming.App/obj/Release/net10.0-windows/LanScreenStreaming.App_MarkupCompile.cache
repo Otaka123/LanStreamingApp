@@ -4,17 +4,17 @@
 winexe
 C#
 .cs
-D:\VMax\LanScreenStreaming.App\obj\Release\net10.0-windows\
+d:\VMax - Copy (4)\LanScreenStreaming.App\obj\Release\net10.0-windows\
 LanScreenStreaming.App
 none
 false
 TRACE;RELEASE;NET;NET10_0;NETCOREAPP;WINDOWS;WINDOWS7_0;NET5_0_OR_GREATER;NET6_0_OR_GREATER;NET7_0_OR_GREATER;NET8_0_OR_GREATER;NET9_0_OR_GREATER;NET10_0_OR_GREATER;NETCOREAPP1_0_OR_GREATER;NETCOREAPP1_1_OR_GREATER;NETCOREAPP2_0_OR_GREATER;NETCOREAPP2_1_OR_GREATER;NETCOREAPP2_2_OR_GREATER;NETCOREAPP3_0_OR_GREATER;NETCOREAPP3_1_OR_GREATER;WINDOWS7_0_OR_GREATER
-D:\VMax\LanScreenStreaming.App\App.xaml
+d:\VMax - Copy (4)\LanScreenStreaming.App\App.xaml
 5-587791939
 
-13-1217468846
-2482099484578
+142112917383
+248-1707593140
 MainWindow.xaml;Views\BroadcastView.xaml;Views\LogView.xaml;Views\ReceiveView.xaml;Views\SettingsView.xaml;
 
-True
+False
 

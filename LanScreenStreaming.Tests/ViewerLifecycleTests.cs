@@ -21,7 +21,10 @@ public class ViewerLifecycleTests
     public async Task RtpMode_Reconnect_ReleasesThePreviousMediaPort_AndRenegotiates()
     {
         var sessionManager = new SessionManager(NullLogger<SessionManager>.Instance, NullLoggerFactory.Instance);
-        var server = new StreamServer(sessionManager, NullLogger<StreamServer>.Instance);
+        var server = new StreamServer(sessionManager, NullLogger<StreamServer>.Instance)
+        {
+            TlsCertificate = TestCertificates.Create()
+        };
         var client = new StreamClient(NullLogger<StreamClient>.Instance);
 
         try
@@ -66,7 +69,10 @@ public class ViewerLifecycleTests
     public async Task RtpMode_PresenterStop_DisconnectsAllViewers_AndReleasesMediaPorts()
     {
         var sessionManager = new SessionManager(NullLogger<SessionManager>.Instance, NullLoggerFactory.Instance);
-        var server = new StreamServer(sessionManager, NullLogger<StreamServer>.Instance);
+        var server = new StreamServer(sessionManager, NullLogger<StreamServer>.Instance)
+        {
+            TlsCertificate = TestCertificates.Create()
+        };
         var viewerA = new StreamClient(NullLogger<StreamClient>.Instance);
         var viewerB = new StreamClient(NullLogger<StreamClient>.Instance);
 
@@ -110,7 +116,10 @@ public class ViewerLifecycleTests
     public async Task TcpMode_RepeatedConnectDisconnect_LeavesNoSessions()
     {
         var sessionManager = new SessionManager(NullLogger<SessionManager>.Instance, NullLoggerFactory.Instance);
-        var server = new StreamServer(sessionManager, NullLogger<StreamServer>.Instance);
+        var server = new StreamServer(sessionManager, NullLogger<StreamServer>.Instance)
+        {
+            TlsCertificate = TestCertificates.Create()
+        };
         var client = new StreamClient(NullLogger<StreamClient>.Instance);
 
         try

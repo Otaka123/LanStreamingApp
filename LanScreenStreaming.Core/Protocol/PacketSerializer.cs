@@ -13,13 +13,35 @@ public static class PacketSerializer
     private static int _sequenceNumber = 0;
 
     /// <summary>
+    /// Upper bound for a declared packet payload. The largest legitimate frame is
+    /// a 1080p IDR (well under 1 MB); 16 MB leaves generous headroom while stopping
+    /// a hostile or corrupted peer from forcing a multi-GB allocation with a
+    /// forged <c>payloadLength</c> field.
+    /// </summary>
+    public const uint MaxPayloadLength = 16 * 1024 * 1024;
+
+    /// <summary>
+    /// Per-connection packet sequence counter. Each TCP session (and each UDP
+    /// control endpoint) owns one so sequence numbers are monotonic per
+    /// connection instead of being shared process-wide.
+    /// </summary>
+    public sealed class PacketSequence
+    {
+        private int _value;
+
+        /// <summary>Returns the next sequence number for this connection.</summary>
+        public uint Next() => (uint)Interlocked.Increment(ref _value);
+    }
+
+    /// <summary>
     /// Serializes a packet with the given payload to binary format.
     /// </summary>
     /// <typeparam name="T">Payload type</typeparam>
     /// <param name="packetType">Packet type</param>
     /// <param name="payload">Payload object</param>
+    /// <param name="sequence">Optional per-connection sequence counter; when null a shared counter is used</param>
     /// <returns>Serialized packet bytes</returns>
-    public static byte[] Serialize<T>(PacketType packetType, T payload)
+    public static byte[] Serialize<T>(PacketType packetType, T payload, PacketSequence? sequence = null)
     {
         // Serialize payload to JSON
         var payloadJson = JsonSerializer.Serialize(payload);
@@ -29,7 +51,7 @@ public static class PacketSerializer
         var packet = new Packet
         {
             Type = packetType,
-            Sequence = (uint)Interlocked.Increment(ref _sequenceNumber),
+            Sequence = sequence?.Next() ?? (uint)Interlocked.Increment(ref _sequenceNumber),
             Timestamp = DateTime.UtcNow.Ticks,
             PayloadLength = (uint)payloadBytes.Length,
             Payload = payloadBytes
@@ -96,6 +118,14 @@ public static class PacketSerializer
         if (version != Packet.Version)
         {
             throw new InvalidDataException($"Unsupported protocol version: {version} (expected {Packet.Version})");
+        }
+
+        // Reject absurd payload lengths before allocating: a forged header could
+        // otherwise claim gigabytes and exhaust memory (audit C2).
+        if (payloadLength > MaxPayloadLength)
+        {
+            throw new InvalidDataException(
+                $"Packet payload length {payloadLength} exceeds maximum {MaxPayloadLength}");
         }
 
         // Read payload
@@ -170,8 +200,9 @@ public static class PacketSerializer
     /// JSON parse cost, which is essential for low-latency streaming.
     /// </summary>
     /// <param name="frame">Video frame to serialize</param>
+    /// <param name="sequence">Optional per-connection sequence counter; when null a shared counter is used</param>
     /// <returns>Serialized packet bytes</returns>
-    public static byte[] SerializeVideoFrame(VideoFramePacket frame)
+    public static byte[] SerializeVideoFrame(VideoFramePacket frame, PacketSequence? sequence = null)
     {
         ArgumentNullException.ThrowIfNull(frame);
 
@@ -184,7 +215,7 @@ public static class PacketSerializer
         BinaryPrimitives.WriteUInt16LittleEndian(span, Packet.Magic);
         span[2] = Packet.Version;
         span[3] = (byte)PacketType.VideoFrame;
-        BinaryPrimitives.WriteUInt32LittleEndian(span.Slice(4), (uint)Interlocked.Increment(ref _sequenceNumber));
+        BinaryPrimitives.WriteUInt32LittleEndian(span.Slice(4), sequence?.Next() ?? (uint)Interlocked.Increment(ref _sequenceNumber));
         BinaryPrimitives.WriteInt64LittleEndian(span.Slice(8), frame.CaptureTimestamp);
         BinaryPrimitives.WriteUInt32LittleEndian(span.Slice(16), (uint)payloadLength);
         BinaryPrimitives.WriteUInt32LittleEndian(span.Slice(20), 0); // CRC placeholder (zeroed for computation)

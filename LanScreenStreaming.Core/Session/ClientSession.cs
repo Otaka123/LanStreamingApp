@@ -15,7 +15,8 @@ public class ClientSession : IDisposable
 {
     private readonly ILogger<ClientSession> _logger;
     private readonly TcpClient _tcpClient;
-    private readonly NetworkStream _networkStream;
+    private readonly Stream _networkStream;
+    private readonly Diagnostics.StreamingMetrics? _metrics;
     private readonly Channel<byte[]> _frameChannel;
     private readonly CancellationTokenSource _cts;
 
@@ -26,12 +27,18 @@ public class ClientSession : IDisposable
     /// </summary>
     private readonly SemaphoreSlim _writeLock = new(1, 1);
     private readonly ConnectionStateMachine _stateMachine;
+    private readonly PacketSerializer.PacketSequence _packetSequence = new();
     private Task? _sendTask;
     private Task? _heartbeatTask;
     private Task? _controlTask;
     private long _bytesSent;
     private DateTime _connectionTime;
     private bool _disposed;
+
+    // Liveness tracking for the heartbeat monitor: updated on every control
+    // packet received from the viewer (audit H2).
+    private long _lastActivityUtcTicks;
+    private int _pingSequence;
 
     /// <summary>
     /// Unique session ID (8-character GUID prefix).
@@ -71,6 +78,12 @@ public class ClientSession : IDisposable
     public event Action? KeyframeRequested;
 
     /// <summary>
+    /// Per-session packet sequence counter shared by control packets and the TCP
+    /// media path, so sequence numbers are monotonic per connection.
+    /// </summary>
+    internal PacketSerializer.PacketSequence PacketSequence => _packetSequence;
+
+    /// <summary>
     /// The media sender that delivers encoded access units to this viewer.
     /// Defaults to the legacy TCP path and may be replaced with the RTP sender
     /// once the transport has been negotiated.
@@ -100,16 +113,22 @@ public class ClientSession : IDisposable
     /// </summary>
     /// <param name="tcpClient">TCP client for the connection</param>
     /// <param name="logger">Logger instance</param>
-    public ClientSession(TcpClient tcpClient, ILogger<ClientSession> logger)
+    /// <param name="networkStream">Optional pre-established stream (e.g. an
+    /// SslStream after TLS upgrade); defaults to the TCP client's raw stream.</param>
+    /// <param name="metrics">Optional metrics store for RTT sampling.</param>
+    public ClientSession(TcpClient tcpClient, ILogger<ClientSession> logger, Stream? networkStream = null,
+        Diagnostics.StreamingMetrics? metrics = null)
     {
         _tcpClient = tcpClient ?? throw new ArgumentNullException(nameof(tcpClient));
         _logger = logger ?? throw new ArgumentNullException(nameof(logger));
+        _metrics = metrics;
         // Disable Nagle's algorithm: latency matters far more than packet efficiency here.
         _tcpClient.NoDelay = true;
-        _networkStream = tcpClient.GetStream();
+        _networkStream = networkStream ?? tcpClient.GetStream();
         _cts = new CancellationTokenSource();
         _stateMachine = new ConnectionStateMachine();
         _connectionTime = DateTime.UtcNow;
+        _lastActivityUtcTicks = DateTime.UtcNow.Ticks;
 
         // Generate 8-character session ID from GUID
         SessionId = Guid.NewGuid().ToString("N").Substring(0, 8);
@@ -230,7 +249,7 @@ public class ClientSession : IDisposable
     {
         try
         {
-            var packetBytes = PacketSerializer.Serialize(packetType, payload);
+            var packetBytes = PacketSerializer.Serialize(packetType, payload, _packetSequence);
             await WriteToStreamAsync(packetBytes, flush: true, cancellationToken);
 
             Interlocked.Add(ref _bytesSent, packetBytes.Length);
@@ -330,6 +349,8 @@ public class ClientSession : IDisposable
                     return;
                 }
 
+                Interlocked.Exchange(ref _lastActivityUtcTicks, DateTime.UtcNow.Ticks);
+
                 switch (packet.Type)
                 {
                     case PacketType.KeyframeRequest:
@@ -367,17 +388,72 @@ public class ClientSession : IDisposable
     }
 
     /// <summary>
-    /// Background task that monitors heartbeat and sends ping packets.
-    /// Implements Requirements 9.1-9.5
-    /// DISABLED to fix connection instability
+    /// Background task that pings the viewer and disconnects it when no control
+    /// traffic has been seen for too long. This is the only liveness signal on
+    /// the RTP media path: UDP sends to a vanished viewer succeed silently, so
+    /// without this a dead viewer would hold its session (and trigger keyframe
+    /// requests) forever (audit H2).
     /// </summary>
-    private Task HeartbeatMonitorAsync(CancellationToken cancellationToken)
+    private async Task HeartbeatMonitorAsync(CancellationToken cancellationToken)
     {
-        _logger.LogDebug("HeartbeatMonitorAsync DISABLED for session {SessionId}", SessionId);
-        
-        // Heartbeat is intentionally disabled (connection instability); complete
-        // immediately instead of running the monitor loop below.
-        return Task.CompletedTask;
+        // Ping every 5 s; a viewer is declared dead after 45 s without any
+        // control packet (pong, keyframe request, bye). Generous enough to
+        // survive brief Wi-Fi stalls without flapping the session.
+        var pingInterval = TimeSpan.FromSeconds(5);
+        var deadAfter = TimeSpan.FromSeconds(45);
+
+        _logger.LogDebug("HeartbeatMonitorAsync started for session {SessionId}", SessionId);
+
+        try
+        {
+            while (!cancellationToken.IsCancellationRequested)
+            {
+                await Task.Delay(pingInterval, cancellationToken);
+
+                var state = ConnectionState;
+                if (state is not (ConnectionState.Streaming or ConnectionState.Degraded))
+                {
+                    break;
+                }
+
+                var silentFor = DateTime.UtcNow - new DateTime(
+                    Interlocked.Read(ref _lastActivityUtcTicks), DateTimeKind.Utc);
+                if (silentFor > deadAfter)
+                {
+                    _logger.LogWarning(
+                        "Session {SessionId} heartbeat timeout: no control traffic for {Seconds:F0}s",
+                        SessionId, silentFor.TotalSeconds);
+                    await DisconnectAsync("Heartbeat timeout");
+                    return;
+                }
+
+                var ping = new PingPacket
+                {
+                    Timestamp = DateTime.UtcNow.Ticks,
+                    Sequence = Interlocked.Increment(ref _pingSequence)
+                };
+
+                try
+                {
+                    await SendPacketAsync(PacketType.Ping, ping, cancellationToken);
+                }
+                catch (Exception ex) when (ex is IOException or SocketException
+                    or OperationCanceledException or ObjectDisposedException)
+                {
+                    _logger.LogDebug(ex, "Heartbeat ping failed for session {SessionId}", SessionId);
+                    await DisconnectAsync("Heartbeat ping failed");
+                    return;
+                }
+            }
+        }
+        catch (OperationCanceledException)
+        {
+            // Expected during shutdown.
+        }
+        finally
+        {
+            _logger.LogDebug("HeartbeatMonitorAsync ended for session {SessionId}", SessionId);
+        }
     }
 
     /// <summary>
@@ -387,6 +463,14 @@ public class ClientSession : IDisposable
     public void HandlePong(PongPacket pongPacket)
     {
         _logger.LogDebug("Received pong from session {SessionId}, sequence {Sequence}", SessionId, pongPacket.Sequence);
+
+        // RTT sample: PingTimestamp is this machine's clock (the heartbeat ping
+        // was sent here), so the delta is a true round-trip time (audit E1).
+        var rttTicks = DateTime.UtcNow.Ticks - pongPacket.PingTimestamp;
+        if (rttTicks > 0 && rttTicks < TimeSpan.TicksPerMinute)
+        {
+            _metrics?.RecordRoundTripTime(rttTicks);
+        }
 
         // If in Degraded state and pong received, transition back to Streaming
         if (ConnectionState == ConnectionState.Degraded)
@@ -474,44 +558,39 @@ public class ClientSession : IDisposable
         // Complete channel writer
         _frameChannel.Writer.Complete();
 
-        // Wait for send task to complete
+        // Close the transport FIRST so blocked reads/writes unwind immediately;
+        // the bounded waits below then return in milliseconds instead of
+        // stalling the caller for seconds (audit M5).
+        try { _networkStream?.Close(); } catch { }
+        try { _tcpClient?.Close(); } catch { }
+
+        // Wait for background tasks with tight bounds. Never wait on the task
+        // that is calling Dispose (self-deadlock).
         try
         {
-            _sendTask?.Wait(TimeSpan.FromSeconds(5));
+            _sendTask?.Wait(TimeSpan.FromSeconds(2));
         }
         catch (AggregateException)
         {
             // Task may have been cancelled
         }
 
-        // Wait for heartbeat task to complete
-        try
+        if (_heartbeatTask is { IsCompleted: false } && _heartbeatTask.Id != Task.CurrentId)
         {
-            _heartbeatTask?.Wait(TimeSpan.FromSeconds(5));
-        }
-        catch (AggregateException)
-        {
-            // Task may have been cancelled
+            try { _heartbeatTask.Wait(TimeSpan.FromSeconds(2)); }
+            catch (AggregateException) { }
         }
 
-        // Never wait on the control loop: it may be the caller of this Dispose
-        // (via DisconnectAsync) and waiting would self-deadlock.
         if (_controlTask is { IsCompleted: false } && _controlTask.Id != Task.CurrentId)
         {
             try { _controlTask.Wait(TimeSpan.FromSeconds(1)); }
             catch (AggregateException) { }
         }
 
-        // Close network stream
-        _networkStream?.Close();
-
-        // Close TCP client
-        _tcpClient?.Close();
-
         // Dispose the media sender (releases UDP sockets for the RTP path).
         try
         {
-            MediaSender?.DisposeAsync().AsTask().Wait(TimeSpan.FromSeconds(2));
+            MediaSender?.DisposeAsync().AsTask().Wait(TimeSpan.FromSeconds(1));
         }
         catch (Exception ex)
         {

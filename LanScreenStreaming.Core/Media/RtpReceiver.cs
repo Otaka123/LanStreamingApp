@@ -1,3 +1,5 @@
+using System.Buffers;
+
 namespace LanScreenStreaming.Core.Media;
 
 /// <summary>
@@ -11,6 +13,7 @@ public sealed class RtpReceiverStatistics
     public long Duplicates { get; internal set; }
     public long Late { get; internal set; }
     public long Malformed { get; internal set; }
+    public long Ignored { get; internal set; }
     public long CompletedAccessUnits { get; internal set; }
     public long IncompleteAccessUnits { get; internal set; }
 }
@@ -30,20 +33,31 @@ public sealed class RtpReceiver
 {
     private readonly struct PendingPacket
     {
-        public PendingPacket(byte[] payload, bool marker, uint timestamp)
+        public PendingPacket(byte[] buffer, int length, bool marker, uint timestamp)
         {
-            Payload = payload;
+            Buffer = buffer;
+            Length = length;
             Marker = marker;
             Timestamp = timestamp;
         }
 
-        public byte[] Payload { get; }
+        /// <summary>Rented payload buffer; only the first <see cref="Length"/> bytes are valid.</summary>
+        public byte[] Buffer { get; }
+        public int Length { get; }
         public bool Marker { get; }
         public uint Timestamp { get; }
     }
 
     private readonly int _maxBufferedPackets;
     private readonly int _duplicateWindowSize;
+
+    /// <summary>
+    /// Maximum forward jump accepted for a packet's sequence number. A packet
+    /// further ahead than this is treated as spoofed/corrupt and ignored instead
+    /// of dragging <c>_nextExpected</c> forward and poisoning the loss counters
+    /// (audit M2). Sized well above any legitimate reorder/loss burst.
+    /// </summary>
+    private const long MaxForwardSequenceJump = 1024;
     private readonly SortedDictionary<long, PendingPacket> _pending = new();
     private readonly HashSet<long> _recentlyConsumed = new();
     private readonly RtpReceiverStatistics _statistics = new();
@@ -86,6 +100,12 @@ public sealed class RtpReceiver
     /// <summary>Clears the reorder buffer and access-unit assembly state.</summary>
     public void Reset()
     {
+        // Return every rented packet payload to the pool before dropping them.
+        foreach (var pending in _pending.Values)
+        {
+            ArrayPool<byte>.Shared.Return(pending.Buffer);
+        }
+
         _pending.Clear();
         _nextExpected = -1;
         _currentAccessUnit = null;
@@ -143,8 +163,25 @@ public sealed class RtpReceiver
             return completed;
         }
 
-        var payload = rtpPacket.Slice(header.PayloadOffset, header.PayloadLength).ToArray();
-        _pending[extended] = new PendingPacket(payload, header.Marker, header.Timestamp);
+        // A packet implausibly far ahead of the expected sequence is almost
+        // certainly spoofed or the result of a massive loss burst. Dragging
+        // _nextExpected forward would poison the loss counters and stall the
+        // stream, so resync instead: drop receiver state and let the next
+        // packet establish a fresh baseline (audit M2).
+        if (extended - _nextExpected > MaxForwardSequenceJump)
+        {
+            _statistics.Ignored++;
+            Reset();
+            KeyframeNeeded = true;
+            return completed;
+        }
+
+        // Rent the payload instead of allocating per packet: at hundreds of
+        // packets per second per viewer this removes steady gen-0 pressure
+        // (audit H3). The buffer is returned once the packet is consumed.
+        var rented = ArrayPool<byte>.Shared.Rent(header.PayloadLength);
+        rtpPacket.Slice(header.PayloadOffset, header.PayloadLength).CopyTo(rented);
+        _pending[extended] = new PendingPacket(rented, header.PayloadLength, header.Marker, header.Timestamp);
 
         Drain(completed);
         return completed;
@@ -186,6 +223,7 @@ public sealed class RtpReceiver
                 RememberConsumed(_nextExpected);
                 _nextExpected++;
                 ConsumePacket(packet, completed);
+                ArrayPool<byte>.Shared.Return(packet.Buffer);
                 continue;
             }
 
@@ -219,7 +257,7 @@ public sealed class RtpReceiver
         _currentTimestamp = packet.Timestamp;
         _hasTimestamp = true;
 
-        ParseAndAppend(packet.Payload);
+        ParseAndAppend(packet.Buffer.AsSpan(0, packet.Length));
 
         if (packet.Marker)
         {
@@ -227,7 +265,7 @@ public sealed class RtpReceiver
         }
     }
 
-    private void ParseAndAppend(byte[] payload)
+    private void ParseAndAppend(ReadOnlySpan<byte> payload)
     {
         if (payload.Length == 0)
         {
@@ -251,7 +289,7 @@ public sealed class RtpReceiver
         }
     }
 
-    private void ConsumeFuA(byte[] payload)
+    private void ConsumeFuA(ReadOnlySpan<byte> payload)
     {
         if (payload.Length < 2)
         {
@@ -280,7 +318,7 @@ public sealed class RtpReceiver
             return;
         }
 
-        AppendBytes(payload.AsSpan(2));
+        AppendBytes(payload.Slice(2));
 
         if (end)
         {
@@ -288,7 +326,7 @@ public sealed class RtpReceiver
         }
     }
 
-    private void ConsumeStapA(byte[] payload)
+    private void ConsumeStapA(ReadOnlySpan<byte> payload)
     {
         // Sub-NALs are length-prefixed (2 bytes, big-endian) NAL units.
         var offset = 1;
@@ -302,12 +340,12 @@ public sealed class RtpReceiver
                 return;
             }
 
-            AppendNal(payload.AsSpan(offset, nalLength).ToArray());
+            AppendNal(payload.Slice(offset, nalLength));
             offset += nalLength;
         }
     }
 
-    private void AppendNal(byte[] nal)
+    private void AppendNal(ReadOnlySpan<byte> nal)
     {
         EnsureAccessUnit();
         AppendBytes(Rtp.StartCode);

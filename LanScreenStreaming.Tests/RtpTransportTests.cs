@@ -258,6 +258,46 @@ public class RtpTransportTests
     }
 
     [Fact]
+    public void Receiver_FarAheadSequence_Resyncs_WithoutPoisoningLossStats()
+    {
+        var au1 = AnnexB(Nal(0x65, 20));
+        var au2 = AnnexB(Nal(0x41, 20));
+
+        var packetizer = new RtpPacketizer(Ssrc, 96, 1200, initialSequence: 0);
+        var receiver = new RtpReceiver();
+
+        // First AU establishes the baseline (sequence 0).
+        var completed = new List<byte[]>();
+        foreach (var p in packetizer.Packetize(au1, 1000))
+        {
+            completed.AddRange(receiver.Process(p));
+        }
+        Assert.Single(completed);
+
+        // A packet ~5000 sequences ahead (spoofed or massive loss) must not drag
+        // the expected sequence forward: it is ignored, the receiver resyncs and
+        // asks for a keyframe (audit M2).
+        var farAhead = new RtpPacketizer(Ssrc, 96, 1200, initialSequence: 5000);
+        receiver.Process(farAhead.Packetize(au2, 2000)[0]);
+
+        Assert.Equal(1, receiver.Statistics.Ignored);
+        Assert.Equal(0, receiver.Statistics.Lost);
+        Assert.True(receiver.KeyframeNeeded);
+
+        // The next in-order packet re-establishes the baseline and the stream
+        // resumes without any phantom loss being counted.
+        completed.Clear();
+        foreach (var p in packetizer.Packetize(au2, 3000))
+        {
+            completed.AddRange(receiver.Process(p));
+        }
+
+        Assert.Single(completed);
+        Assert.Equal(au2, completed[0]);
+        Assert.Equal(0, receiver.Statistics.Lost);
+    }
+
+    [Fact]
     public void SplitAnnexB_HandlesThreeAndFourByteStartCodes()
     {
         using var ms = new MemoryStream();

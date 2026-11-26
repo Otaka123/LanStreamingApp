@@ -14,7 +14,7 @@ using System.Reflection;
 [assembly: System.Reflection.AssemblyConfigurationAttribute("Debug")]
 [assembly: System.Reflection.AssemblyDescriptionAttribute("BeamCast — Ultra-Low Latency LAN Screen Streaming")]
 [assembly: System.Reflection.AssemblyFileVersionAttribute("1.0.0.0")]
-[assembly: System.Reflection.AssemblyInformationalVersionAttribute("1.0.0+391a7893a6a842f80de59301ffe9b50a8733cfa6")]
+[assembly: System.Reflection.AssemblyInformationalVersionAttribute("1.0.0+be0ed58e4f5c0488796d8341cc93ff789843a264")]
 [assembly: System.Reflection.AssemblyProductAttribute("BeamCast")]
 [assembly: System.Reflection.AssemblyTitleAttribute("BeamCast")]
 [assembly: System.Reflection.AssemblyVersionAttribute("1.0.0.0")]

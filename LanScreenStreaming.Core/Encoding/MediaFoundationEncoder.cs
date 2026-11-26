@@ -850,6 +850,11 @@ public sealed class MediaFoundationEncoder : IVideoEncoder
             return;
         }
 
+        // ICodecAPI is unavailable on this MFT: renegotiating the output type is
+        // the fallback. It works but is heavier, so keep it visible in logs —
+        // if this fires every GOP the CodecAPI path needs investigation (audit M6).
+        _logger.LogDebug("Forcing keyframe via output-type renegotiation (ICodecAPI unavailable)");
+
         try
         {
             using var outputType = CreateOutputType();

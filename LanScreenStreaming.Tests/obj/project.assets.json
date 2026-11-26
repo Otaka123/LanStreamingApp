@@ -1841,17 +1841,17 @@
     ]
   },
   "packageFolders": {
-    "C:\\Users\\Hp\\AppData\\Local\\Temp\\cursor-sandbox-cache\\0f78c5248ff7d3fb01781c84a0cdc13a\\nuget": {},
+    "C:\\Users\\Hp\\.nuget\\packages\\": {},
     "C:\\Program Files (x86)\\Microsoft Visual Studio\\Shared\\NuGetPackages": {}
   },
   "project": {
     "version": "1.0.0",
     "restore": {
-      "projectUniqueName": "D:\\VMax - Copy (4)\\LanScreenStreaming.Tests\\LanScreenStreaming.Tests.csproj",
+      "projectUniqueName": "d:\\VMax - Copy (4)\\LanScreenStreaming.Tests\\LanScreenStreaming.Tests.csproj",
       "projectName": "LanScreenStreaming.Tests",
-      "projectPath": "D:\\VMax - Copy (4)\\LanScreenStreaming.Tests\\LanScreenStreaming.Tests.csproj",
-      "packagesPath": "C:\\Users\\Hp\\AppData\\Local\\Temp\\cursor-sandbox-cache\\0f78c5248ff7d3fb01781c84a0cdc13a\\nuget",
-      "outputPath": "D:\\VMax - Copy (4)\\LanScreenStreaming.Tests\\obj\\",
+      "projectPath": "d:\\VMax - Copy (4)\\LanScreenStreaming.Tests\\LanScreenStreaming.Tests.csproj",
+      "packagesPath": "C:\\Users\\Hp\\.nuget\\packages\\",
+      "outputPath": "d:\\VMax - Copy (4)\\LanScreenStreaming.Tests\\obj\\",
       "projectStyle": "PackageReference",
       "fallbackFolders": [
         "C:\\Program Files (x86)\\Microsoft Visual Studio\\Shared\\NuGetPackages"
@@ -1873,8 +1873,8 @@
           "framework": "net10.0-windows7.0",
           "targetAlias": "net10.0-windows",
           "projectReferences": {
-            "D:\\VMax - Copy (4)\\LanScreenStreaming.Core\\LanScreenStreaming.Core.csproj": {
-              "projectPath": "D:\\VMax - Copy (4)\\LanScreenStreaming.Core\\LanScreenStreaming.Core.csproj"
+            "d:\\VMax - Copy (4)\\LanScreenStreaming.Core\\LanScreenStreaming.Core.csproj": {
+              "projectPath": "d:\\VMax - Copy (4)\\LanScreenStreaming.Core\\LanScreenStreaming.Core.csproj"
             }
           }
         }

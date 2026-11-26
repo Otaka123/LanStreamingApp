@@ -34,7 +34,7 @@ internal sealed class TcpMediaSender : IMediaSender
             CaptureTimestamp = accessUnit.Timestamp
         };
 
-        var bytes = PacketSerializer.SerializeVideoFrame(packet);
+        var bytes = PacketSerializer.SerializeVideoFrame(packet, _session.PacketSequence);
         return _session.EnqueueFrameAsync(bytes, cancellationToken);
     }
 

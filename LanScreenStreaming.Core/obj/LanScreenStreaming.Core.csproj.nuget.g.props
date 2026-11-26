@@ -16,5 +16,9 @@
   <ImportGroup Condition=" '$(ExcludeRestorePackageImports)' != 'true' ">
     <Import Project="$(NuGetPackageRoot)vortice.mediafoundation\3.8.3\build\Vortice.MediaFoundation.props" Condition="Exists('$(NuGetPackageRoot)vortice.mediafoundation\3.8.3\build\Vortice.MediaFoundation.props')" />
     <Import Project="$(NuGetPackageRoot)vortice.direct3d11\3.8.3\build\Vortice.Direct3D11.props" Condition="Exists('$(NuGetPackageRoot)vortice.direct3d11\3.8.3\build\Vortice.Direct3D11.props')" />
+    <Import Project="$(NuGetPackageRoot)microsoft.net.illink.tasks\10.0.12\build\Microsoft.NET.ILLink.Tasks.props" Condition="Exists('$(NuGetPackageRoot)microsoft.net.illink.tasks\10.0.12\build\Microsoft.NET.ILLink.Tasks.props')" />
   </ImportGroup>
+  <PropertyGroup Condition=" '$(ExcludeRestorePackageImports)' != 'true' ">
+    <PkgMicrosoft_NET_ILLink_Tasks Condition=" '$(PkgMicrosoft_NET_ILLink_Tasks)' == '' ">C:\Users\Hp\.nuget\packages\microsoft.net.illink.tasks\10.0.12</PkgMicrosoft_NET_ILLink_Tasks>
+  </PropertyGroup>
 </Project>

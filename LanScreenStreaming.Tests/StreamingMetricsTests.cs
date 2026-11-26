@@ -137,6 +137,29 @@ public class StreamingMetricsTests
     }
 
     [Fact]
+    public void StreamingMetrics_RecordsRttPipelineLatencyAndJitter()
+    {
+        var metrics = new StreamingMetrics();
+        var oneMillisecond = Stopwatch.Frequency / 1000;
+
+        metrics.RecordRoundTripTime(oneMillisecond);
+        metrics.RecordRoundTripTime(oneMillisecond);
+        metrics.RecordPipelineLatency(oneMillisecond * 5);
+        metrics.RecordJitter(2.5);
+
+        Assert.Equal(2, metrics.RoundTripTime.Samples);
+        Assert.InRange(metrics.RoundTripTime.AverageMilliseconds, 0.9, 1.1);
+        Assert.Equal(1, metrics.PipelineLatency.Samples);
+        Assert.InRange(metrics.PipelineLatency.AverageMilliseconds, 4.9, 5.1);
+        Assert.Equal(2.5, metrics.JitterMilliseconds);
+
+        // GC counters are live process values, always non-negative.
+        Assert.True(metrics.Gen0Collections >= 0);
+        Assert.True(metrics.Gen1Collections >= 0);
+        Assert.True(metrics.Gen2Collections >= 0);
+    }
+
+    [Fact]
     public void ProcessUsageSampler_ReportsPlausibleValues()
     {
         var sampler = new ProcessUsageSampler();

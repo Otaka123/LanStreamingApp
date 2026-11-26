@@ -1,8 +1,8 @@
 {
   "version": 2,
-  "dgSpecHash": "A5HZsxQRdB4=",
+  "dgSpecHash": "LE6oeZMIsLM=",
   "success": true,
-  "projectFilePath": "D:\\VMax - Copy (4)\\LanScreenStreaming.App\\LanScreenStreaming.App.csproj",
+  "projectFilePath": "d:\\VMax - Copy (4)\\LanScreenStreaming.App\\LanScreenStreaming.App.csproj",
   "expectedPackageFiles": [
     "C:\\Users\\Hp\\.nuget\\packages\\communitytoolkit.mvvm\\8.4.2\\communitytoolkit.mvvm.8.4.2.nupkg.sha512",
     "C:\\Users\\Hp\\.nuget\\packages\\ffmediatoolkit\\4.5.1\\ffmediatoolkit.4.5.1.nupkg.sha512",
@@ -34,6 +34,7 @@
     "C:\\Users\\Hp\\.nuget\\packages\\microsoft.extensions.options\\11.0.0\\microsoft.extensions.options.11.0.0.nupkg.sha512",
     "C:\\Users\\Hp\\.nuget\\packages\\microsoft.extensions.options.configurationextensions\\11.0.0\\microsoft.extensions.options.configurationextensions.11.0.0.nupkg.sha512",
     "C:\\Users\\Hp\\.nuget\\packages\\microsoft.extensions.primitives\\11.0.0\\microsoft.extensions.primitives.11.0.0.nupkg.sha512",
+    "C:\\Users\\Hp\\.nuget\\packages\\microsoft.net.illink.tasks\\10.0.12\\microsoft.net.illink.tasks.10.0.12.nupkg.sha512",
     "C:\\Users\\Hp\\.nuget\\packages\\serilog\\4.4.0\\serilog.4.4.0.nupkg.sha512",
     "C:\\Users\\Hp\\.nuget\\packages\\serilog.extensions.logging\\10.0.0\\serilog.extensions.logging.10.0.0.nupkg.sha512",
     "C:\\Users\\Hp\\.nuget\\packages\\serilog.sinks.file\\7.0.0\\serilog.sinks.file.7.0.0.nupkg.sha512",

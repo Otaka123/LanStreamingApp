@@ -44,6 +44,10 @@ public sealed class RtpMediaReceiver : IMediaReceiver
     private long _frameNumber;
     private long _baseLocalTicks = -1;
     private uint _baseRtpTimestamp;
+
+    // RFC 3550 interarrival jitter state (audit E1).
+    private double _lastTransitMs = double.NaN;
+    private double _jitterMs;
     private bool _started;
     private bool _stopped;
     private bool _disposed;
@@ -146,6 +150,8 @@ public sealed class RtpMediaReceiver : IMediaReceiver
     {
         _reassembler.Reset();
         _baseLocalTicks = -1;
+        _lastTransitMs = double.NaN;
+        _jitterMs = 0;
         _lastLost = 0;
         _lastDuplicates = 0;
         _lastLate = 0;
@@ -178,24 +184,46 @@ public sealed class RtpMediaReceiver : IMediaReceiver
         // timeout that lets a stalled gap be advanced without racing the socket.
         var pending = _udpClient.ReceiveAsync(ct).AsTask();
 
+        // One persistent flush tick: it is only replaced when it fires or when a
+        // packet races it, so a busy stream no longer allocates a Task.Delay per
+        // received packet (audit M7). Flush still requires a genuine idle gap —
+        // measured from the last received datagram — so reordered packets are
+        // never flushed prematurely during active traffic.
+        var lastPacketMs = Environment.TickCount64;
+        var tick = Task.Delay(FlushInterval, ct);
+
         try
         {
             while (!ct.IsCancellationRequested)
             {
-                var tick = Task.Delay(FlushInterval, ct);
                 var finished = await Task.WhenAny(pending, tick).ConfigureAwait(false);
 
                 if (finished == pending)
                 {
                     var datagram = (await pending.ConfigureAwait(false)).Buffer;
                     pending = _udpClient.ReceiveAsync(ct).AsTask();
+                    lastPacketMs = Environment.TickCount64;
                     HandleDatagram(datagram);
+
+                    // The tick may have fired while this packet was in flight;
+                    // restart it so the idle window is measured from now.
+                    if (tick.IsCompleted)
+                    {
+                        tick = Task.Delay(FlushInterval, ct);
+                    }
                 }
-                else if (_reassembler.BufferedPacketCount > 0)
+                else
                 {
-                    // No packet arrived within the flush interval but a gap is
-                    // still holding the reorder buffer back: step past it.
-                    HandleCompleted(_reassembler.Flush());
+                    // The tick fired: flush only if no packet has arrived for a
+                    // full interval (a real receive timeout, not mere jitter).
+                    var idleMs = Environment.TickCount64 - lastPacketMs;
+                    if (idleMs >= FlushInterval.TotalMilliseconds &&
+                        _reassembler.BufferedPacketCount > 0)
+                    {
+                        HandleCompleted(_reassembler.Flush());
+                    }
+
+                    tick = Task.Delay(FlushInterval, ct);
                 }
 
                 if (_reassembler.KeyframeNeeded)
@@ -251,6 +279,7 @@ public sealed class RtpMediaReceiver : IMediaReceiver
         }
 
         var rtpTimestamp = _reassembler.LastCompletedTimestamp;
+        UpdateJitter(rtpTimestamp);
 
         foreach (var data in accessUnits)
         {
@@ -264,6 +293,24 @@ public sealed class RtpMediaReceiver : IMediaReceiver
                 Timestamp = MapTimestamp(rtpTimestamp)
             });
         }
+    }
+
+    /// <summary>
+    /// RFC 3550 interarrival jitter: J = J + (|D| - J)/16 where D is the change
+    /// in transit time (arrival minus RTP timestamp) between consecutive access
+    /// units. Published to the metrics store for the diagnostics view.
+    /// </summary>
+    private void UpdateJitter(uint rtpTimestamp)
+    {
+        var transit = Environment.TickCount64 - rtpTimestamp * 1000.0 / Rtp.ClockRate;
+        if (!double.IsNaN(_lastTransitMs))
+        {
+            var delta = transit - _lastTransitMs;
+            _jitterMs += (Math.Abs(delta) - _jitterMs) / 16.0;
+            _metrics?.RecordJitter(_jitterMs);
+        }
+
+        _lastTransitMs = transit;
     }
 
     /// <summary>

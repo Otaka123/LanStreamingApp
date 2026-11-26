@@ -166,6 +166,19 @@ public sealed class StreamingMetrics
     /// <summary>Frames rendered to the view ("display FPS").</summary>
     public RateMeter DisplayFps { get; } = new();
 
+    /// <summary>
+    /// Control-plane round-trip time measured from ping/pong pairs on the
+    /// broadcaster (same-machine clock, so it is a true RTT — audit E1).
+    /// </summary>
+    public DurationMeter RoundTripTime { get; } = new();
+
+    /// <summary>
+    /// Local receive-side pipeline time: access-unit arrival to pixels on screen.
+    /// This is the viewer's glass-to-glass lower bound; it excludes network and
+    /// encode time (audit E1).
+    /// </summary>
+    public DurationMeter PipelineLatency { get; } = new();
+
     // ----- Encoder identity / mode ----------------------------------------
 
     /// <summary>Human-readable encoder identity (for example the MFT name).</summary>
@@ -184,6 +197,7 @@ public sealed class StreamingMetrics
     private long _packetsDuplicated;
     private long _transportErrors;
     private long _reconnects;
+    private long _jitterBits;
 
     /// <summary>Raw frames dropped because the previous frame was still in flight.</summary>
     public long DroppedRawFrames => Interlocked.Read(ref _droppedRawFrames);
@@ -208,6 +222,22 @@ public sealed class StreamingMetrics
 
     /// <summary>Automatic reconnection attempts that succeeded.</summary>
     public long Reconnects => Interlocked.Read(ref _reconnects);
+
+    /// <summary>
+    /// RFC 3550 interarrival jitter of the media stream, in milliseconds.
+    /// Updated per completed access unit on the RTP receive path (audit E1).
+    /// </summary>
+    public double JitterMilliseconds =>
+        BitConverter.Int64BitsToDouble(Interlocked.Read(ref _jitterBits));
+
+    /// <summary>Gen-0 collections since process start (sampled on UI refresh).</summary>
+    public int Gen0Collections => GC.CollectionCount(0);
+
+    /// <summary>Gen-1 collections since process start.</summary>
+    public int Gen1Collections => GC.CollectionCount(1);
+
+    /// <summary>Gen-2 collections since process start.</summary>
+    public int Gen2Collections => GC.CollectionCount(2);
 
     /// <summary>Samples process CPU and memory for the diagnostics display.</summary>
     public ProcessUsageSampler Process { get; } = new();
@@ -287,6 +317,16 @@ public sealed class StreamingMetrics
 
     /// <summary>Records one successful automatic reconnection.</summary>
     public void RecordReconnect() => Interlocked.Increment(ref _reconnects);
+
+    /// <summary>Records one ping/pong round-trip time, in <see cref="Stopwatch"/> ticks.</summary>
+    public void RecordRoundTripTime(long elapsedTicks) => RoundTripTime.Record(elapsedTicks);
+
+    /// <summary>Records the local receive pipeline latency, in <see cref="Stopwatch"/> ticks.</summary>
+    public void RecordPipelineLatency(long elapsedTicks) => PipelineLatency.Record(elapsedTicks);
+
+    /// <summary>Publishes the latest RFC 3550 interarrival jitter estimate, in ms.</summary>
+    public void RecordJitter(double jitterMilliseconds) =>
+        Interlocked.Exchange(ref _jitterBits, BitConverter.DoubleToInt64Bits(jitterMilliseconds));
 
     /// <summary>
     /// Resets every rate, duration and counter (for example when a new session

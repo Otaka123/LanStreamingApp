@@ -90,8 +90,9 @@ public class SessionManager : IDisposable
     /// Implements Requirements 7.6-7.7, 14.1-14.6
     /// </summary>
     /// <param name="tcpClient">TCP client for the connection</param>
+    /// <param name="networkStream">Optional pre-established stream (e.g. TLS)</param>
     /// <returns>Created client session</returns>
-    public async Task<ClientSession> CreateSessionAsync(TcpClient tcpClient)
+    public async Task<ClientSession> CreateSessionAsync(TcpClient tcpClient, Stream? networkStream = null)
     {
         if (tcpClient == null)
             throw new ArgumentNullException(nameof(tcpClient));
@@ -124,14 +125,37 @@ public class SessionManager : IDisposable
                 throw new InvalidOperationException($"Connection rate limit exceeded for IP {clientIp}");
             }
 
-            if (_sessions.Count >= MaxClients)
+            // Only fully-handshaked sessions count toward the viewer limit;
+            // half-open handshakes get their own bounded allowance so stalled
+            // clients cannot starve real viewers (audit C3).
+            var established = 0;
+            var pendingHandshake = 0;
+            foreach (var existing in _sessions.Values)
+            {
+                if (existing.ConnectionState is ConnectionState.Handshaking or ConnectionState.Disconnected)
+                {
+                    pendingHandshake++;
+                }
+                else
+                {
+                    established++;
+                }
+            }
+
+            if (established >= MaxClients)
             {
                 _logger.LogWarning("Connection rejected: Maximum client limit ({MaxClients}) reached", MaxClients);
                 throw new InvalidOperationException($"Maximum client limit ({MaxClients}) reached");
             }
+
+            if (pendingHandshake >= MaxClients)
+            {
+                _logger.LogWarning("Connection rejected: too many pending handshakes ({MaxClients})", MaxClients);
+                throw new InvalidOperationException("Too many pending handshakes");
+            }
         }
 
-        var session = new ClientSession(tcpClient, _loggerFactory.CreateLogger<ClientSession>());
+        var session = new ClientSession(tcpClient, _loggerFactory.CreateLogger<ClientSession>(), networkStream, Metrics);
         
         // Subscribe to session disconnected event
         session.Disconnected += OnSessionDisconnected;

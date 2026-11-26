@@ -220,6 +220,51 @@ public class ProtocolAndCodecRoundTripTests
     }
 
     [Fact]
+    public async Task DeserializeAsync_RejectsOversizedPayloadLength_BeforeAllocating()
+    {
+        // Forge a header declaring a payload far above the protocol maximum.
+        // The deserializer must reject it from the header alone, without
+        // attempting a multi-GB allocation (audit C2).
+        var header = new byte[Packet.HeaderSize];
+        BinaryPrimitives.WriteUInt16LittleEndian(header, Packet.Magic);
+        header[2] = Packet.Version;
+        header[3] = (byte)PacketType.VideoFrame;
+        BinaryPrimitives.WriteUInt32LittleEndian(header.AsSpan(4), 1);
+        BinaryPrimitives.WriteInt64LittleEndian(header.AsSpan(8), 0);
+        BinaryPrimitives.WriteUInt32LittleEndian(header.AsSpan(16), PacketSerializer.MaxPayloadLength + 1);
+        BinaryPrimitives.WriteUInt32LittleEndian(header.AsSpan(20), 0);
+
+        using var stream = new MemoryStream(header);
+        var ex = await Assert.ThrowsAsync<InvalidDataException>(
+            () => PacketSerializer.DeserializeAsync(stream));
+        Assert.Contains("payload length", ex.Message, StringComparison.OrdinalIgnoreCase);
+    }
+
+    [Fact]
+    public async Task Serialize_UsesPerConnectionSequence_WhenProvided()
+    {
+        var first = new PacketSerializer.PacketSequence();
+        var second = new PacketSerializer.PacketSequence();
+
+        var payload = new HelloPacket { Version = "1.0.0", Hostname = "test" };
+
+        async Task<uint> SequenceOf(byte[] bytes)
+        {
+            using var ms = new MemoryStream(bytes);
+            var packet = await PacketSerializer.DeserializeAsync(ms);
+            return packet.Sequence;
+        }
+
+        var a1 = await SequenceOf(PacketSerializer.Serialize(PacketType.Hello, payload, first));
+        var a2 = await SequenceOf(PacketSerializer.Serialize(PacketType.Hello, payload, first));
+        var b1 = await SequenceOf(PacketSerializer.Serialize(PacketType.Hello, payload, second));
+
+        Assert.Equal(1u, a1);
+        Assert.Equal(2u, a2);
+        Assert.Equal(1u, b1); // independent counter per connection
+    }
+
+    [Fact]
     public void SerializeVideoFrame_WritesLittleEndianHeader()
     {
         var frame = new VideoFramePacket
@@ -333,7 +378,10 @@ public class ProtocolAndCodecRoundTripTests
 
         var sessionManager = new SessionManager(
             NullLogger<SessionManager>.Instance, NullLoggerFactory.Instance);
-        var server = new StreamServer(sessionManager, NullLogger<StreamServer>.Instance);
+        var server = new StreamServer(sessionManager, NullLogger<StreamServer>.Instance)
+        {
+            TlsCertificate = TestCertificates.Create()
+        };
 
         await server.StartAsync(IPAddress.Loopback, 0, string.Empty, width, height, fps, 2_000_000);
         var port = ((IPEndPoint)server.LocalEndPoint!).Port;

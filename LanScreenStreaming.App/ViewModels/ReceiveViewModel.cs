@@ -8,6 +8,7 @@ using LanScreenStreaming.Core.Client;
 using LanScreenStreaming.Core.Diagnostics;
 using LanScreenStreaming.Core.Protocol;
 using LanScreenStreaming.Core.Services;
+using LanScreenStreaming.Core.Security;
 using LanScreenStreaming.Core.Decoding;
 using LanScreenStreaming.Core.Encoding;
 using System.Windows.Media.Imaging;
@@ -154,9 +155,11 @@ public partial class ReceiveViewModel : ObservableObject
         SettingsService settingsService,
         IVideoDecoder videoDecoder,
         StreamingMetrics metrics,
-        ILogger<ReceiveViewModel> logger)
+        ILogger<ReceiveViewModel> logger,
+        ITlsTrustStore? tlsTrustStore = null)
     {
         _streamClient = streamClient ?? throw new ArgumentNullException(nameof(streamClient));
+        _streamClient.TlsTrustStore = tlsTrustStore;
         _validationService = validationService ?? throw new ArgumentNullException(nameof(validationService));
         _settingsService = settingsService ?? throw new ArgumentNullException(nameof(settingsService));
         _videoDecoder = videoDecoder ?? throw new ArgumentNullException(nameof(videoDecoder));
@@ -548,15 +551,11 @@ public partial class ReceiveViewModel : ObservableObject
         var frameWidth = decodedFrame.Width;
         var frameHeight = decodedFrame.Height;
         var byteCount = frameWidth * frameHeight * 4;
-        if (_displayScratch.Length != byteCount)
-        {
-            _displayScratch = new byte[byteCount];
-        }
-
-        Buffer.BlockCopy(rawData, 0, _displayScratch, 0, byteCount);
-        var pixels = _displayScratch;
         _waitingForKeyframe = false;
 
+        // Acquire the display gate BEFORE touching the shared scratch buffer:
+        // the queued WritePixels blit reads _displayScratch on the UI thread, so
+        // copying into it while a blit is still pending would tear the image.
         if (Interlocked.CompareExchange(ref _blitBusy, 1, 0) != 0)
         {
             return;
@@ -568,6 +567,14 @@ public partial class ReceiveViewModel : ObservableObject
             Volatile.Write(ref _blitBusy, 0);
             return;
         }
+
+        if (_displayScratch.Length != byteCount)
+        {
+            _displayScratch = new byte[byteCount];
+        }
+
+        Buffer.BlockCopy(rawData, 0, _displayScratch, 0, byteCount);
+        var pixels = _displayScratch;
 
         await dispatcher.InvokeAsync(() =>
         {
@@ -608,6 +615,7 @@ public partial class ReceiveViewModel : ObservableObject
         }
 
         var pipelineMs = (Stopwatch.GetTimestamp() - receivedAt) * 1000.0 / Stopwatch.Frequency;
+        _metrics.RecordPipelineLatency((long)(pipelineMs * Stopwatch.Frequency / 1000.0));
         _totalLatency += (long)pipelineMs;
         _latencySampleCount++;
 

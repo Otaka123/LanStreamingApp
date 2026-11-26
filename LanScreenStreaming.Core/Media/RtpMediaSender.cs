@@ -24,7 +24,7 @@ public sealed class RtpMediaSender : IMediaSender
     private readonly ILogger _logger;
     private readonly RtpPacketizer _packetizer;
     private readonly UdpClient _udpClient;
-    private readonly Channel<List<byte[]>> _queue;
+    private readonly Channel<EncodedFrame> _queue;
     private readonly CancellationTokenSource _cts = new();
     private readonly Task _sendLoop;
     private readonly StreamingMetrics? _metrics;
@@ -82,11 +82,13 @@ public sealed class RtpMediaSender : IMediaSender
 
         // Small bounded depth keeps latency low while absorbing 60 fps send bursts.
         // "Wait" full-mode makes TryWrite report a full queue so the overflow policy
-        // can drop a whole (oldest) access unit.
-        _queue = Channel.CreateBounded<List<byte[]>>(new BoundedChannelOptions(4)
+        // can drop a whole (oldest) access unit. The queue holds the shared,
+        // immutable EncodedFrame; packetization happens on this sender's own
+        // thread so the encode loop is never blocked by per-viewer work (audit H1).
+        _queue = Channel.CreateBounded<EncodedFrame>(new BoundedChannelOptions(4)
         {
             SingleReader = true,
-            SingleWriter = true,
+            SingleWriter = false,
             FullMode = BoundedChannelFullMode.Wait
         });
 
@@ -102,13 +104,9 @@ public sealed class RtpMediaSender : IMediaSender
             return Task.CompletedTask;
         }
 
-        var packets = _packetizer.Packetize(accessUnit.Data, NextTimestamp(accessUnit.Timestamp));
-        if (packets.Count == 0)
-        {
-            return Task.CompletedTask;
-        }
-
-        if (_queue.Writer.TryWrite(packets))
+        // Enqueue only: packetization (Annex-B split + RTP headers + fragmentation)
+        // runs on this sender's send loop, off the encode thread (audit H1).
+        if (_queue.Writer.TryWrite(accessUnit))
         {
             Interlocked.Increment(ref _sent);
             return Task.CompletedTask;
@@ -117,7 +115,7 @@ public sealed class RtpMediaSender : IMediaSender
         // Queue full: the viewer is behind. Drop the oldest whole AU, enqueue the
         // newest, and request a keyframe so the viewer can resynchronise.
         _queue.Reader.TryRead(out _);
-        _queue.Writer.TryWrite(packets);
+        _queue.Writer.TryWrite(accessUnit);
         Interlocked.Increment(ref _sent);
         Interlocked.Increment(ref _drops);
         _metrics?.RecordSenderDrop();
@@ -132,8 +130,9 @@ public sealed class RtpMediaSender : IMediaSender
     {
         try
         {
-            await foreach (var packets in _queue.Reader.ReadAllAsync(_cts.Token))
+            await foreach (var accessUnit in _queue.Reader.ReadAllAsync(_cts.Token))
             {
+                var packets = _packetizer.Packetize(accessUnit.Data, NextTimestamp(accessUnit.Timestamp));
                 foreach (var packet in packets)
                 {
                     try

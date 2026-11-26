@@ -16,6 +16,8 @@ using LanScreenStreaming.Core.Capture;
 using LanScreenStreaming.Core.Encoding;
 using LanScreenStreaming.Core.Decoding;
 using LanScreenStreaming.App.ViewModels;
+using LanScreenStreaming.App.Security;
+using LanScreenStreaming.Core.Security;
 
 namespace LanScreenStreaming.App;
 
@@ -73,6 +75,10 @@ public partial class App : Application
             Log.Information("Step 2: Building DI container...");
             System.Diagnostics.Debug.WriteLine("Step 2: Building DI container...");
 
+            var appData = Path.Combine(
+                Environment.GetFolderPath(Environment.SpecialFolder.LocalApplicationData),
+                "LanScreenStreaming");
+
             _host = Host.CreateDefaultBuilder()
                 .ConfigureServices((context, services) =>
                 {
@@ -95,6 +101,10 @@ public partial class App : Application
 
                     Log.Information("Step 2.4b: Registering diagnostics...");
                     services.AddSingleton<Core.Diagnostics.StreamingMetrics>();
+
+                    Log.Information("Step 2.4c: Registering TLS trust store...");
+                    services.AddSingleton<ITlsTrustStore>(
+                        new FileTlsTrustStore(Path.Combine(appData, "trusted-servers.json")));
 
                     Log.Information("Step 2.5: Registering session management services...");
                     services.AddSingleton<SessionManager>();
@@ -130,6 +140,21 @@ public partial class App : Application
 
             Log.Information("Step 3: ViewModels retrieved successfully");
             System.Diagnostics.Debug.WriteLine("Step 3: ViewModels retrieved successfully");
+
+            // Step 3b: Configure the broadcaster TLS certificate (self-signed,
+            // persisted so viewer fingerprints remain stable across restarts).
+            try
+            {
+                var certificate = SelfSignedCertificateProvider.LoadOrCreate(
+                    Path.Combine(appData, "server.pfx"));
+                _host.Services.GetRequiredService<StreamServer>().TlsCertificate = certificate;
+                Log.Information("TLS certificate loaded for control plane (fingerprint {Fingerprint})",
+                    SelfSignedCertificateProvider.Fingerprint(certificate));
+            }
+            catch (Exception ex)
+            {
+                Log.Error(ex, "Failed to load TLS certificate; control plane will run plaintext");
+            }
 
             // Step 4: Create and show MainWindow
             Log.Information("Step 4: Creating MainWindow...");

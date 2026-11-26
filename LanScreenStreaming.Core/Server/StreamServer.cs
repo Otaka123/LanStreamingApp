@@ -1,11 +1,17 @@
+using System.Buffers.Binary;
 using System.Net;
+using System.Net.Security;
 using System.Net.Sockets;
+using System.Security.Authentication;
+using System.Security.Cryptography;
+using System.Security.Cryptography.X509Certificates;
 using Microsoft.Extensions.Logging;
 using LanScreenStreaming.Core.Diagnostics;
 using LanScreenStreaming.Core.Encoding;
 using LanScreenStreaming.Core.Media;
 using LanScreenStreaming.Core.Session;
 using LanScreenStreaming.Core.Protocol;
+using LanScreenStreaming.Core.Security;
 
 namespace LanScreenStreaming.Core.Server;
 
@@ -35,6 +41,13 @@ public class StreamServer : IDisposable
     /// negotiated RTP handshake.
     /// </summary>
     private static readonly TimeSpan MediaReadyTimeout = TimeSpan.FromSeconds(10);
+
+    /// <summary>
+    /// Maximum time for the whole handshake (Hello → optional auth → StreamConfig
+    /// → MediaReady). A client that connects and stalls cannot hold a session slot
+    /// or a socket forever (audit C3).
+    /// </summary>
+    private static readonly TimeSpan HandshakeTimeout = TimeSpan.FromSeconds(15);
 
     /// <summary>
     /// Gets whether the server is currently running.
@@ -89,6 +102,14 @@ public class StreamServer : IDisposable
     /// Optional metrics store shared with the media senders (Section 4.10).
     /// </summary>
     public StreamingMetrics? Metrics { get; }
+
+    /// <summary>
+    /// Self-signed certificate used to upgrade the control/TCP plane to TLS.
+    /// When null the server accepts plaintext connections only (used by tests).
+    /// Clients that begin with a TLS ClientHello are upgraded automatically;
+    /// legacy plaintext clients are still accepted (audit D2).
+    /// </summary>
+    public X509Certificate2? TlsCertificate { get; set; }
 
     /// <summary>
     /// Starts the server on the specified IP address and port.
@@ -185,14 +206,32 @@ public class StreamServer : IDisposable
 
         try
         {
+            // Upgrade to TLS when the client opens with a TLS ClientHello and a
+            // certificate is configured; plaintext clients pass through unchanged.
+            Stream? tlsStream = null;
+            try
+            {
+                tlsStream = await TryUpgradeToTlsAsync(tcpClient, cancellationToken);
+            }
+            catch (Exception ex)
+            {
+                _logger.LogWarning(ex, "TLS handshake failed for client {RemoteEndPoint}",
+                    tcpClient.Client.RemoteEndPoint);
+                tcpClient.Close();
+                return;
+            }
+
             // Create session through session manager (includes blocking and rate limiting checks)
-            session = await _sessionManager.CreateSessionAsync(tcpClient);
+            session = await _sessionManager.CreateSessionAsync(tcpClient, tlsStream);
             
             // Set initial state
             session.SetState(ConnectionState.Handshaking, "Connection established");
 
-            // Perform handshake and authentication
-            await HandleHandshakeAsync(session, cancellationToken);
+            // Perform handshake and authentication under an overall timeout so a
+            // stalled or malicious client cannot pin a session slot indefinitely.
+            using var handshakeCts = CancellationTokenSource.CreateLinkedTokenSource(cancellationToken);
+            handshakeCts.CancelAfter(HandshakeTimeout);
+            await HandleHandshakeAsync(session, handshakeCts.Token);
 
             // If we get here, the session is successfully authenticated
             // The session will be managed by the session manager
@@ -200,6 +239,12 @@ public class StreamServer : IDisposable
         catch (InvalidOperationException ex)
         {
             _logger.LogWarning(ex, "Session creation failed for client {RemoteEndPoint}", tcpClient.Client.RemoteEndPoint);
+            tcpClient.Close();
+        }
+        catch (OperationCanceledException) when (!cancellationToken.IsCancellationRequested)
+        {
+            _logger.LogWarning("Handshake timed out for client {RemoteEndPoint}", tcpClient.Client.RemoteEndPoint);
+            session?.Dispose();
             tcpClient.Close();
         }
         catch (Exception ex)
@@ -410,9 +455,51 @@ public class StreamServer : IDisposable
     }
 
     /// <summary>
-    /// Generates a non-zero, per-session RTP synchronization source identifier.
+    /// Peeks at the first byte of the connection: a TLS ClientHello starts with
+    /// 0x16 (handshake record). Only then is the stream wrapped in
+    /// <see cref="SslStream"/>; anything else is treated as the legacy plaintext
+    /// protocol so existing clients and tests keep working.
     /// </summary>
-    private static uint GenerateSsrc() => (uint)Random.Shared.NextInt64(1, uint.MaxValue);
+    private async Task<Stream?> TryUpgradeToTlsAsync(TcpClient tcpClient, CancellationToken cancellationToken)
+    {
+        if (TlsCertificate is null)
+        {
+            return null;
+        }
+
+        var socket = tcpClient.Client;
+        var probe = new byte[1];
+        var received = socket.Receive(probe, SocketFlags.Peek);
+        if (received != 1 || probe[0] != 0x16)
+        {
+            return null;
+        }
+
+        var sslStream = new SslStream(tcpClient.GetStream(), leaveInnerStreamOpen: false);
+        await sslStream.AuthenticateAsServerAsync(new SslServerAuthenticationOptions
+        {
+            ServerCertificate = TlsCertificate,
+            ClientCertificateRequired = false,
+            EnabledSslProtocols = SslProtocols.Tls12 | SslProtocols.Tls13
+        }, cancellationToken);
+
+        _logger.LogInformation("TLS session established for {RemoteEndPoint} ({CipherSuite})",
+            tcpClient.Client.RemoteEndPoint, sslStream.NegotiatedCipherSuite);
+        return sslStream;
+    }
+
+    /// <summary>
+    /// Generates a non-zero, per-session RTP synchronization source identifier.
+    /// Uses a CSPRNG: the SSRC is the only "secret" keeping RTP media unspoofed
+    /// on the LAN, so it must not be predictable (audit D3).
+    /// </summary>
+    private static uint GenerateSsrc()
+    {
+        Span<byte> bytes = stackalloc byte[4];
+        RandomNumberGenerator.Fill(bytes);
+        var value = BinaryPrimitives.ReadUInt32LittleEndian(bytes);
+        return value == 0 ? 1u : value;
+    }
 
     /// <summary>
     /// Forwards a loss-recovery keyframe request, collapsing bursts from several

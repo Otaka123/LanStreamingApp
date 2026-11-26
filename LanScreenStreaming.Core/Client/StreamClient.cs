@@ -1,10 +1,14 @@
 using System.Net;
+using System.Net.Security;
 using System.Net.Sockets;
+using System.Security.Authentication;
+using System.Security.Cryptography.X509Certificates;
 using Microsoft.Extensions.Logging;
 using LanScreenStreaming.Core.Diagnostics;
 using LanScreenStreaming.Core.Encoding;
 using LanScreenStreaming.Core.Media;
 using LanScreenStreaming.Core.Protocol;
+using LanScreenStreaming.Core.Security;
 
 namespace LanScreenStreaming.Core.Client;
 
@@ -18,7 +22,7 @@ public class StreamClient : IDisposable
     private readonly StreamingMetrics? _metrics;
     private readonly SemaphoreSlim _controlWriteLock = new(1, 1);
     private TcpClient? _tcpClient;
-    private NetworkStream? _networkStream;
+    private Stream? _networkStream;
     private UdpClient? _mediaClient;
     private RtpMediaReceiver? _mediaReceiver;
     private CancellationTokenSource? _cts;
@@ -34,6 +38,7 @@ public class StreamClient : IDisposable
     private IDisposable? _externalCancellationRegistration;
     private bool _disposed;
     private readonly KeyframeRequestGate _keyframeGate = new();
+    private readonly PacketSerializer.PacketSequence _packetSequence = new();
 
     /// <summary>
     /// Gets whether the client is currently connected.
@@ -93,6 +98,14 @@ public class StreamClient : IDisposable
     /// media path is in use.
     /// </summary>
     public int? MediaLocalPort { get; private set; }
+
+    /// <summary>
+    /// Optional Trust-On-First-Use store for broadcaster certificates. When set,
+    /// the first connection to an endpoint records its certificate fingerprint
+    /// and later connections are rejected if the fingerprint changes (audit D2).
+    /// When null, any certificate is accepted (tests and legacy tooling).
+    /// </summary>
+    public ITlsTrustStore? TlsTrustStore { get; set; }
 
     /// <summary>
     /// The UDP socket bound for media reception, or null on the legacy TCP path.
@@ -166,7 +179,22 @@ public class StreamClient : IDisposable
         {
             _tcpClient = new TcpClient();
             await _tcpClient.ConnectAsync(host, port);
-            _networkStream = _tcpClient.GetStream();
+
+            // Upgrade the control/TCP plane to TLS. The server detects the
+            // ClientHello and wraps its side automatically; plaintext servers
+            // (tests, legacy builds) fail the handshake and are reported as
+            // connection errors.
+            var sslStream = new SslStream(_tcpClient.GetStream(), leaveInnerStreamOpen: false);
+            await sslStream.AuthenticateAsClientAsync(new SslClientAuthenticationOptions
+            {
+                TargetHost = host,
+                EnabledSslProtocols = SslProtocols.Tls12 | SslProtocols.Tls13,
+                CertificateRevocationCheckMode = X509RevocationMode.NoCheck,
+                RemoteCertificateValidationCallback = (_, certificate, _, _) =>
+                    ValidateServerCertificate(host, port, certificate)
+            }, _cts.Token);
+
+            _networkStream = sslStream;
             RemoteEndPoint = _tcpClient.Client.RemoteEndPoint;
 
             _logger.LogInformation("Connected to broadcaster at {RemoteEndPoint}", RemoteEndPoint);
@@ -193,6 +221,51 @@ public class StreamClient : IDisposable
     }
 
     /// <summary>
+    /// Trust-On-First-Use validation of the broadcaster certificate: the first
+    /// connection to an endpoint records its SHA-256 fingerprint; later
+    /// connections are accepted only when the fingerprint matches (audit D2).
+    /// </summary>
+    private bool ValidateServerCertificate(string host, int port, X509Certificate? certificate)
+    {
+        var store = TlsTrustStore;
+        if (store is null)
+        {
+            return true; // No trust store configured: accept (tests/legacy tooling).
+        }
+
+        if (certificate is null)
+        {
+            _logger.LogWarning("Broadcaster at {Host}:{Port} presented no certificate", host, port);
+            return false;
+        }
+
+        var endpointKey = $"{host}:{port}";
+        var fingerprint = SelfSignedCertificateProvider.Fingerprint(
+            X509CertificateLoader.LoadCertificate(certificate.GetRawCertData()));
+        var trusted = store.GetTrustedFingerprint(endpointKey);
+
+        if (trusted is null)
+        {
+            store.TrustFingerprint(endpointKey, fingerprint);
+            _logger.LogInformation(
+                "Trusted new broadcaster certificate for {Endpoint} (fingerprint {Fingerprint})",
+                endpointKey, fingerprint);
+            return true;
+        }
+
+        if (!string.Equals(trusted, fingerprint, StringComparison.OrdinalIgnoreCase))
+        {
+            _logger.LogWarning(
+                "Broadcaster certificate fingerprint changed for {Endpoint}: expected {Expected}, got {Actual}. " +
+                "Possible man-in-the-middle attack; connection rejected.",
+                endpointKey, trusted, fingerprint);
+            return false;
+        }
+
+        return true;
+    }
+
+    /// <summary>
     /// Performs the handshake with the broadcaster.
     /// Implements Requirements 13.4-13.5
     /// </summary>
@@ -210,7 +283,7 @@ public class StreamClient : IDisposable
             MaxHeight = 1080
         };
 
-        var helloBytes = PacketSerializer.Serialize(PacketType.Hello, helloPacket);
+        var helloBytes = PacketSerializer.Serialize(PacketType.Hello, helloPacket, _packetSequence);
         await WriteControlAsync(helloBytes, cancellationToken);
 
         _logger.LogDebug("Sent Hello packet to broadcaster");
@@ -251,7 +324,7 @@ public class StreamClient : IDisposable
                 Pin = pin
             };
 
-            var authResponseBytes = PacketSerializer.Serialize(PacketType.AuthResponse, authResponse);
+            var authResponseBytes = PacketSerializer.Serialize(PacketType.AuthResponse, authResponse, _packetSequence);
             await WriteControlAsync(authResponseBytes, cancellationToken);
 
             _logger.LogDebug("Sent AuthResponse with PIN");
@@ -309,7 +382,7 @@ public class StreamClient : IDisposable
             MediaLocalPort = ((IPEndPoint)_mediaClient.Client.LocalEndPoint!).Port;
 
             var mediaReady = new MediaReadyPacket { ViewerUdpPort = MediaLocalPort.Value };
-            var mediaReadyBytes = PacketSerializer.Serialize(PacketType.MediaReady, mediaReady);
+            var mediaReadyBytes = PacketSerializer.Serialize(PacketType.MediaReady, mediaReady, _packetSequence);
             await WriteControlAsync(mediaReadyBytes, cancellationToken);
 
             _logger.LogInformation("Negotiated {Transport} media; announced viewer UDP port {Port}",
@@ -387,7 +460,7 @@ public class StreamClient : IDisposable
         try
         {
             var bytes = PacketSerializer.Serialize(
-                PacketType.KeyframeRequest, new KeyframeRequestPacket { Reason = "media loss" });
+                PacketType.KeyframeRequest, new KeyframeRequestPacket { Reason = "media loss" }, _packetSequence);
             await WriteControlAsync(bytes, _cts?.Token ?? CancellationToken.None);
             _mediaReceiver?.ClearKeyframeNeeded();
         }
@@ -452,7 +525,7 @@ public class StreamClient : IDisposable
                                     Sequence = ping.Sequence
                                 };
 
-                                var pongBytes = PacketSerializer.Serialize(PacketType.Pong, pong);
+                                var pongBytes = PacketSerializer.Serialize(PacketType.Pong, pong, _packetSequence);
                                 await WriteControlAsync(pongBytes, cancellationToken);
                             }
                             break;
@@ -627,7 +700,7 @@ public class StreamClient : IDisposable
                     UserInitiated = true
                 };
 
-                var byeBytes = PacketSerializer.Serialize(PacketType.Bye, byePacket);
+                var byeBytes = PacketSerializer.Serialize(PacketType.Bye, byePacket, _packetSequence);
                 await WriteControlAsync(byeBytes, CancellationToken.None);
             }
         }

@@ -113,7 +113,10 @@ public class MediaNegotiationTests
     public async Task Handshake_TcpMode_NegotiatesNoMediaPlane()
     {
         var sessionManager = new SessionManager(NullLogger<SessionManager>.Instance, NullLoggerFactory.Instance);
-        var server = new StreamServer(sessionManager, NullLogger<StreamServer>.Instance);
+        var server = new StreamServer(sessionManager, NullLogger<StreamServer>.Instance)
+        {
+            TlsCertificate = TestCertificates.Create()
+        };
         var client = new StreamClient(NullLogger<StreamClient>.Instance);
 
         try
@@ -142,7 +145,10 @@ public class MediaNegotiationTests
     public async Task Handshake_RtpMode_NegotiatesMediaPlane_AndServerLearnsViewerPort()
     {
         var sessionManager = new SessionManager(NullLogger<SessionManager>.Instance, NullLoggerFactory.Instance);
-        var server = new StreamServer(sessionManager, NullLogger<StreamServer>.Instance);
+        var server = new StreamServer(sessionManager, NullLogger<StreamServer>.Instance)
+        {
+            TlsCertificate = TestCertificates.Create()
+        };
         var client = new StreamClient(NullLogger<StreamClient>.Instance);
 
         try
